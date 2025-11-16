@@ -12,12 +12,12 @@
 // ------------------------------------------------------------------------------------------------------
 
 // Max size of this struct is 32 bytes - NRF24L01 buffer limit
-// Needs to be synchronised so the same as in the receiver side code
+//Needs to be synchronised so the same as in the receiver side code
 struct Transmission_Data {
-  int l = 1;        //level
-  int ud = 420;     //up/down-axis
-  int lr = 420;     //left/right-axis
-  int yaw = 420;    //yaw-axis
+  int FL = 0;
+  int FR = 0;
+  int BL = 0;
+  int BR = 0;
 };
 
 // ------------------------------------------------------------------------------------------------------
@@ -39,23 +39,33 @@ const byte address[6] = "00001";
 #define SCREEN_SCL_PIN 21SCL //Has to be on MEGA
 Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1);
 
-//LEDs
-#define L_MODE 9
-#define L_STRENGTH_1 10
-#define L_STRENGTH_2 11
-#define L_STRENGTH_3 12
-
-//Button
-#define B_PIN 22
-
 //Loop
-#define UPDATE_INTERVALL 50 //The intervall in ms in which we scan and send the new data
-bool running_state = false;
+//#define UPDATE_INTERVALL 30
+#define UPDATE_INTERVALL 60
+//Data
+int js_ud = -1;     // UP / ODWN
+int js_lr = -1;     // LEFT / RIGHT
+int js_yaw = -1;    // YAW
+int js_button = -1; //BUTTON
+int js_button_data = 2; //aka high speed mode (if == 2), slow mode if == 1
+
+const int js_data_center_adjust = 420;
+const int js_data_center_cutoff = 50; //LOW THEN THIS WILL SET TO 0
+const int js_data_limit_cutoff = 400; //HIGH THEN THIS WILL BE LIMITED TO THIS
+int max_possible_input = js_data_limit_cutoff-js_data_center_cutoff; //SO THERE WILL BE A TOTAL RANGE OF 0 TO (js_data_limit_cutoff-js_data_center_cutoff) or 350 currently
+
+//MotorSpeeds
+const int MIN_MS_SPEED = 90; //LOWER AND THE MOTORS WONT TURN AT ALL
+int max_possible_ms = 255-90; //SO THE REAL RANGE IS FROM -165 to 165
+int FL = 0;
+int FR = 0;
+int BL = 0;
+int BR = 0;
 
 void setup() {
 
   Serial.begin(9600);
-  Serial.println("Starting ROBO_BOB_CONTROLLER V3 - Juhu");
+  Serial.println("Starting ROBO_BOB_CONTROLLER V2 - Juhu");
 
   //Init joystick
   pinMode(JS_BUTTON, INPUT_PULLUP);
@@ -70,22 +80,8 @@ void setup() {
   //Quelle: https://38-3d.co.uk/de/blogs/blog/so-verwenden-sie-ein-0-91-zoll-oled-display-mit-arduino?currency=EUR&srsltid=AfmBOoqIj9Wnm4KpKObnjLKeQzDcpvI0PivSC67GCo3Zy3qcXv162tsC
   //Mit Problemfix: You will also need to install the latest Adafruit BusIO library. Search for "Adafruit BusIO" from https://github.com/adafruit/Adafruit-GFX-Library
   bool display_init = display.begin(SSD1306_SWITCHCAPVCC, 0x3C);
-  Serial.print("Display init: "); Serial.println(display_init);
-  drawScreen("Initialising...");
+  drawScreen("Initialising...", "");
   delay(750);
-
-  //LEDs
-  pinMode(L_MODE, OUTPUT);
-  digitalWrite(L_MODE, LOW);
-  pinMode(L_STRENGTH_1, OUTPUT);
-  digitalWrite(L_STRENGTH_1, LOW);
-  pinMode(L_STRENGTH_2, OUTPUT);
-  digitalWrite(L_STRENGTH_2, LOW);
-  pinMode(L_STRENGTH_3, OUTPUT);
-  digitalWrite(L_STRENGTH_3, LOW);
-
-  //Button
-  pinMode(B_PIN, INPUT);
   
   //Internal LED
   pinMode(LED_BUILTIN, OUTPUT);
@@ -99,52 +95,177 @@ void setup() {
 
 void loop() {
 
-  //SOURCE: https://www.crazy-logic.co.uk/archives/1053
-  int js_ud = analogRead(JS_UD);
-  int js_lr = analogRead(JS_LR);
-  int js_yaw = analogRead(JS_YAW);
-  int js_button = analogRead(JS_BUTTON);
+  readJoystickValues();
 
-  //DEBUG (serial plotter):
-  String st = String(js_ud) + " " + String(js_lr) + " " + String(js_yaw) + " " + String(js_button);
-  Serial.println(st);
-  drawScreen(st);
+  calcMotorSpeeds();
+
+  sendToRobot();
+
+  debugData();
 
   delay(UPDATE_INTERVALL); //Always on a delay
   
 }
 
 // ------------------------------------------------------------------------------------------------------
-// RADIO
+// GET DATA FROM JOYSTICK
 
-//Packs the given data into the data struct, size limit: 32 bytes!
-Transmission_Data createTransmittionData(int level, int ud, int lr, int yaw) {
-  Transmission_Data data; //New struct
-  data.l = level;
-  data.ud = ud;
-  data.lr = lr;
-  data.yaw = yaw;
-  return data;
+void readJoystickValues() {
+  
+  //SOURCE: https://www.crazy-logic.co.uk/archives/1053
+  
+  js_ud = filter_read( ( analogRead(JS_UD) - js_data_center_adjust ) * (-1) );
+  js_lr = filter_read( ( analogRead(JS_LR) - js_data_center_adjust ) * (-1) );
+  js_yaw = filter_read( analogRead(JS_YAW) - js_data_center_adjust );
+  
+  int old_js_button = js_button;
+  js_button = analogRead(JS_BUTTON);
+
+  if( (old_js_button - js_button) > 500) {
+    //Click detected
+    js_button_data += 1;
+    if(js_button_data > 2) {
+      js_button_data = 1;
+    }
+  }
+  
 }
 
-//Send the given Transmission_Data struct over the radio connection, size limit: 32 bytes!
-void sendData(Transmission_Data data) {
+int filter_read(int raw_value) {
+
+  if(raw_value > js_data_center_cutoff*(-1) && raw_value < js_data_center_cutoff) {
+    //IN CUTOFF RANGE
+    return 0;
+  }else if(raw_value > js_data_limit_cutoff) {
+    //TOP MAX LIMIT
+    return js_data_limit_cutoff - js_data_center_cutoff;
+  }else if(raw_value < js_data_limit_cutoff*(-1)) {
+    //BOTTOM MAX LIMIT
+    return js_data_limit_cutoff*(-1) + js_data_center_cutoff;
+  }else {
+    //ADJUSTED TO LOWER CUTTOFF
+    if(raw_value < 0) {
+      return raw_value + js_data_center_cutoff;
+    }else {
+      return raw_value - js_data_center_cutoff;
+    }
+  }
+  
+}
+
+// ------------------------------------------------------------------------------------------------------
+// CALC MOTOR SPEEDs
+
+// INPUT RANGE: -350 to 350
+// MOTOR RANGE: -165 to 165
+void calcMotorSpeeds() {
+
+  if(js_yaw != 0) {
+    //CRAWL MODE
+    calcCrawlMode();
+  }else {
+    //NORMAL DRIVE MODE
+    calcDriveMode();
+  }
+  
+}
+
+const double frontBuff = 1.0;
+const double backBuff = 0.9;
+void calcCrawlMode() {
+
+  int inputSpeed = corrolateInputAndSpeed(js_yaw, max_possible_input, max_possible_ms);
+  int frontSpeed = (int) (inputSpeed*frontBuff);
+  int backSpeed = (int) (inputSpeed*backBuff);
+  FL = frontSpeed*(-1); //When positive input, turn backwards (because of mecanum wheels)
+  FR = frontSpeed*(1);  //When positive input, turn forward (because of mecanum wheels)
+  BL = backSpeed*(1);   //When positive input, turn forward (because of mecanum wheels)
+  BR = backSpeed*(-1); //When positive input, turn backwards (because of mecanum wheels)
+  Serial.println(" > CrawlMode");
+  
+}
+
+void calcDriveMode() {
+
+  FL = 0;
+  FR = 0;
+  BL = 0;
+  BR = 0;
+  
+}
+
+int corrolateInputAndSpeed(int input, int max_input, int max_speed) {
+
+  double percentage = ((double) max_speed) / ((double) max_input);
+  return (int) (percentage * input);
+  
+}
+
+// ------------------------------------------------------------------------------------------------------
+// SEND VIA RADIO
+
+void sendToRobot() {
+
+  Transmission_Data data = createTransmittionData();
+
   digitalWrite(LED_BUILTIN, HIGH);
   radio.write(&data, sizeof(Transmission_Data));
   delay(20);
   digitalWrite(LED_BUILTIN, LOW);
+  
+}
+
+//Packs the given data into the data struct, size limit: 32 bytes!
+Transmission_Data createTransmittionData() {
+  Transmission_Data data; //New struct
+  data.FL = FL;
+  data.FR = FR;
+  data.BL = BL;
+  data.BR = BR;
+  return data;
+}
+
+// ------------------------------------------------------------------------------------------------------
+// DEBUG
+
+void debugData() {
+  
+  //DEBUG (serial plotter):
+  Serial.println("UD: " + String(js_ud) + " | LR: " + String(js_lr) + " | YAW: " + String(js_yaw) + " | BUTTON: " + String(js_button_data));
+  Serial.println("FL: " + String(FL) + " FR: " + String(FR) + " BL: " + String(BL) + " BR: " + String(BR));
+  Serial.println("--------------------------------------------------------------");
+
+  //DEBUG (display)
+  String st_joystick = "" + String(js_ud) + " | " + String(js_lr) + " | " + String(js_yaw);
+  String st_ms = "" + String(FL) + "|" + String(FR) + " | " + String(BL) + "|" + String(BR);
+  drawScreen(st_joystick, st_ms);
+  
 }
 
 // ------------------------------------------------------------------------------------------------------
 // SCREEN
 
-void drawScreen(String message) {
+void drawScreen(String message_1, String message_2) {
+  
   display.clearDisplay();
   display.setTextSize(1);  // Text size
   display.setTextColor(SSD1306_WHITE);
-  display.setCursor(10, 10);
-  display.println(message);
+  display.fillRect(1, 1, SCREEN_WIDTH, 1, SSD1306_WHITE); // x, y, width, height, color
+  display.fillRect(1, SCREEN_HEIGHT-1, SCREEN_WIDTH, 1, SSD1306_WHITE); // x, y, width, height, color
+  display.setCursor(8, 7);
+  display.println(message_1);
+  display.setCursor(8, 20);
+  display.println(message_2);
+  if(FL != 0 || FR != 0 || BL != 0 || BR != 0) {
+    //Moving
+    display.fillRect(1, 1, 5, SCREEN_HEIGHT, SSD1306_WHITE); // x, y, width, height, color
+  }
+  if(js_button_data == 2) {
+    //High speed mode
+    display.fillRect((SCREEN_WIDTH-5), 1, 5, SCREEN_HEIGHT, SSD1306_WHITE); // x, y, width, height, color
+  }
   display.display();
+  
 }
 
 /*
