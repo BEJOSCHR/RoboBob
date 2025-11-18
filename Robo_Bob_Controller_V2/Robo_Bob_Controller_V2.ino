@@ -22,6 +22,9 @@ struct Transmission_Data {
 
 // ------------------------------------------------------------------------------------------------------
 
+const bool DEBUG = false;
+const bool SCREEN = true;
+
 //JoyStick
 #define JS_BUTTON A11
 #define JS_UD A9 //UP/DOWN
@@ -172,25 +175,33 @@ void calcMotorSpeeds() {
 
 const double frontBuff = 1.0;
 const double backBuff = 0.9;
+
 void calcCrawlMode() {
 
-  int inputSpeed = corrolateInputAndSpeed(js_yaw, max_possible_input, max_possible_ms);
+  int inputSpeed = corrolateInputAndSpeed(js_yaw, max_possible_input, getMaxSpeed(true));
   int frontSpeed = (int) (inputSpeed*frontBuff);
   int backSpeed = (int) (inputSpeed*backBuff);
   FL = frontSpeed*(-1); //When positive input, turn backwards (because of mecanum wheels)
   FR = frontSpeed*(1);  //When positive input, turn forward (because of mecanum wheels)
   BL = backSpeed*(1);   //When positive input, turn forward (because of mecanum wheels)
   BR = backSpeed*(-1); //When positive input, turn backwards (because of mecanum wheels)
-  Serial.println(" > CrawlMode");
+  if(DEBUG) { Serial.println(" > CrawlMode"); }
   
 }
 
 void calcDriveMode() {
 
-  FL = 0;
-  FR = 0;
-  BL = 0;
-  BR = 0;
+  int speed_ud = corrolateInputAndSpeed(js_ud, max_possible_input, getMaxSpeed(false));
+  int speed_lr = corrolateInputAndSpeed(js_lr, max_possible_input, getMaxSpeed(false));
+
+  int speed_leftside = speed_ud-(speed_lr/2);
+  int speed_rightside = speed_ud+(speed_lr/2);
+  
+  FL = (int) (speed_leftside*frontBuff);
+  FR = (int) (speed_rightside*frontBuff);
+  BL = (int) (speed_leftside*backBuff);
+  BR = (int) (speed_rightside*backBuff);
+  if(DEBUG) { Serial.println(" > DriveMode"); }
   
 }
 
@@ -198,6 +209,24 @@ int corrolateInputAndSpeed(int input, int max_input, int max_speed) {
 
   double percentage = ((double) max_speed) / ((double) max_input);
   return (int) (percentage * input);
+  
+}
+
+int getMaxSpeed(bool strave) {
+
+  if(js_button_data == 1) {
+    //Slow speed mode
+    if(strave == true) {
+      //STRAVE
+      return (int) max_possible_ms/3.0;
+    }else {
+      //DRIVE
+      return (int) max_possible_ms/6.0; 
+    }
+  }else {
+    //Normal (full) speed mode
+    return max_possible_ms;
+  }
   
 }
 
@@ -231,14 +260,18 @@ Transmission_Data createTransmittionData() {
 void debugData() {
   
   //DEBUG (serial plotter):
-  Serial.println("UD: " + String(js_ud) + " | LR: " + String(js_lr) + " | YAW: " + String(js_yaw) + " | BUTTON: " + String(js_button_data));
-  Serial.println("FL: " + String(FL) + " FR: " + String(FR) + " BL: " + String(BL) + " BR: " + String(BR));
-  Serial.println("--------------------------------------------------------------");
-
+  if(DEBUG) { 
+    Serial.println("UD: " + String(js_ud) + " | LR: " + String(js_lr) + " | YAW: " + String(js_yaw) + " | BUTTON: " + String(js_button_data));
+    Serial.println("FL: " + String(FL) + " FR: " + String(FR) + " BL: " + String(BL) + " BR: " + String(BR));
+    Serial.println("--------------------------------------------------------------");
+  }
+  
   //DEBUG (display)
-  String st_joystick = "" + String(js_ud) + " | " + String(js_lr) + " | " + String(js_yaw);
-  String st_ms = "" + String(FL) + "|" + String(FR) + " | " + String(BL) + "|" + String(BR);
-  drawScreen(st_joystick, st_ms);
+  if(SCREEN) { 
+    String st_joystick = "" + String(js_ud) + " | " + String(js_lr) + " | " + String(js_yaw);
+    String st_ms = "" + String(FL) + "|" + String(FR) + " | " + String(BL) + "|" + String(BR);
+    drawScreen(st_joystick, st_ms);
+  }
   
 }
 
@@ -256,12 +289,12 @@ void drawScreen(String message_1, String message_2) {
   display.println(message_1);
   display.setCursor(8, 20);
   display.println(message_2);
-  if(FL != 0 || FR != 0 || BL != 0 || BR != 0) {
-    //Moving
+  if(js_yaw == 0) {
+    //Normal drive mode (aka not crawl mode)
     display.fillRect(1, 1, 5, SCREEN_HEIGHT, SSD1306_WHITE); // x, y, width, height, color
   }
   if(js_button_data == 2) {
-    //High speed mode
+    //Normaö speed mode (aka not slow mode)
     display.fillRect((SCREEN_WIDTH-5), 1, 5, SCREEN_HEIGHT, SSD1306_WHITE); // x, y, width, height, color
   }
   display.display();
