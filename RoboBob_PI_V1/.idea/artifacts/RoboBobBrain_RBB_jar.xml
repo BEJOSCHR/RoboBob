@@ -1,0 +1,9 @@
+<component name="ArtifactManager">
+  <artifact type="jar" build-on-make="true" name="RoboBobBrain_RBB:jar">
+    <output-path>$PROJECT_DIR$/out/artifacts/RoboBobBrain_RBB_jar</output-path>
+    <root id="archive" name="RoboBobBrain_RBB.jar">
+      <element id="module-output" name="RoboBobBrain [RBB]" />
+      <element id="extracted-dir" path="$PROJECT_DIR$/libs/jSerialComm-2.11.4.jar" path-in-jar="/" />
+    </root>
+  </artifact>
+</component>
